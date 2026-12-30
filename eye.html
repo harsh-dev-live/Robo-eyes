@@ -1,0 +1,361 @@
+<meta name='viewport' content='width=device-width, initial-scale=1'/><!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Robo Eyes</title>
+  <style>
+    :root {
+      --eye: #19e6ff;
+      --eye-dim: #0a8da3;
+      --glow: rgba(25, 230, 255, 0.55);
+      --lx: 0px;
+      --ly: 0px;
+      --sx: 1;
+      --sy: 1;
+      --rotL: 0deg;
+      --rotR: 0deg;
+      --lidTop: 0%;
+      --lidBot: 0%;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; background: #000;
+      overflow: hidden; user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+    }
+
+    .stage {
+      width: 100vw; height: 100vh;
+      display: flex; align-items: center; justify-content: center;
+      gap: clamp(36px, 12vw, 130px);
+      background: #000;
+    }
+
+    .eye {
+      position: relative;
+      width: clamp(104px, 32vw, 220px);
+      height: clamp(88px, 27vw, 190px);
+      border-radius: 34% / 38%;
+      background: radial-gradient(
+        circle at 50% 48%,
+        color-mix(in srgb, var(--eye) 92%, #fff 8%) 0%,
+        var(--eye) 60%,
+        var(--eye-dim) 98%
+      );
+      box-shadow: inset 0 0 22px rgba(0,0,0,0.45), 0 0 34px var(--glow);
+      overflow: hidden;
+      will-change: transform;
+    }
+    .eye-l { transform: translate3d(var(--lx), var(--ly), 0) rotate(var(--rotL)) scale(var(--sx), var(--sy)); }
+    .eye-r { transform: translate3d(var(--lx), var(--ly), 0) rotate(var(--rotR)) scale(var(--sx), var(--sy)); }
+
+    .eye::before, .eye::after {
+      content: ""; position: absolute; left: -10%; width: 120%; height: 56%;
+      background: #000; z-index: 2; pointer-events: none;
+    }
+    .eye::before { top: 0; transform: translateY(calc(-100% + var(--lidTop))); }
+    .eye::after  { bottom: 0; transform: translateY(calc(100% - var(--lidBot))); }
+
+    .emo-neutral { --eye: #19e6ff; --eye-dim: #0a8da3; --glow: rgba(25,230,255,0.55); }
+    .emo-listen  { --eye: #e0fbff; --eye-dim: #26b7d6; --glow: rgba(180,248,255,0.75); }
+    .emo-happy   { --eye: #3cffb0; --eye-dim: #0f9c66; --glow: rgba(60,255,176,0.65); }
+    .emo-sad     { --eye: #4c9aff; --eye-dim: #1d4e99; --glow: rgba(76,154,255,0.55); }
+    .emo-angry   { --eye: #ff3b5c; --eye-dim: #8c1128; --glow: rgba(255,59,92,0.68); }
+    .emo-panic   { --eye: #ffaa2b; --eye-dim: #b35200; --glow: rgba(255,170,43,0.75); }
+
+    .emo-angry .eye-l { --rotL: 18deg; }
+    .emo-angry .eye-r { --rotR: -18deg; }
+    .emo-sad .eye-l   { --rotL: -14deg; }
+    .emo-sad .eye-r   { --rotR: 14deg; }
+
+    .modal {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.92);
+      display: none; align-items: center; justify-content: center; z-index: 10;
+    }
+    .modal.open { display: flex; }
+    .box {
+      width: min(90vw, 340px); padding: 18px; border-radius: 16px;
+      border: 1px solid rgba(25,230,255,0.45); background: #090d14;
+      display: flex; flex-direction: column; gap: 10px; color: #dffaff;
+      font-family: system-ui, sans-serif;
+    }
+    .box input {
+      padding: 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.2);
+      background: #000; color: #fff; font-size: 15px;
+    }
+    .box button {
+      padding: 12px; border-radius: 10px; border: none;
+      background: #19e6ff; color: #001018; font-weight: 700; font-size: 15px;
+    }
+    .err {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+      color: #ff9c9c; font-family: system-ui, sans-serif; font-size: 12px;
+      opacity: 0; transition: opacity 0.25s; pointer-events: none;
+      text-align: center; max-width: 90vw;
+    }
+    .err.show { opacity: 0.9; }
+  </style>
+</head>
+<body>
+  <div class="stage emo-neutral" id="stage">
+    <div class="eye eye-l"></div>
+    <div class="eye eye-r"></div>
+  </div>
+
+  <div class="err" id="errToast"></div>
+
+  <!-- Hidden API Key Setup -->
+  <div class="modal" id="keyModal">
+    <div class="box">
+      <div style="font-size:14px;font-weight:600;">Gemini API Key (saved on phone)</div>
+      <input id="keyInput" type="password" placeholder="Paste new API key..." />
+      <button id="saveKeyBtn">Save & Start</button>
+    </div>
+  </div>
+
+  <!-- Long-Press Text Input Fallback -->
+  <div class="modal" id="textModal">
+    <div class="box">
+      <div style="font-size:14px;font-weight:600;">Ask Robo Eyes</div>
+      <input id="promptInput" type="text" placeholder="Type anything..." />
+      <button id="sendPromptBtn">Send</button>
+    </div>
+  </div>
+
+  <script>
+    const MODEL = "gemini-2.5-flash";
+    const SYSTEM_PROMPT =
+      "Reply like a brief spoken AI companion (1-2 short sentences). " +
+      "ALWAYS start with exactly one tag: [neutral], [happy], [sad], [angry], or [panic].";
+
+    const stage = document.getElementById("stage");
+    const errToast = document.getElementById("errToast");
+    const keyModal = document.getElementById("keyModal");
+    const keyInput = document.getElementById("keyInput");
+    const textModal = document.getElementById("textModal");
+    const promptInput = document.getElementById("promptInput");
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    let isBusy = false, isSpeaking = false, emotion = "neutral";
+    let curX = 0, curY = 0, targetX = 0, targetY = 0;
+    let blinkAmt = 0, blinkPhase = "idle";
+    let nextBlink = performance.now() + 2000;
+    let nextLook = performance.now() + 1200;
+    let pressTimer = null, lastTap = 0;
+
+    const getKey = () => (localStorage.getItem("gemini_api_key") || "").trim();
+
+    function flashMsg(msg) {
+      errToast.textContent = msg;
+      errToast.classList.add("show");
+      setTimeout(() => errToast.classList.remove("show"), 3200);
+    }
+
+    function setEmotion(next) {
+      emotion = ["neutral","happy","sad","angry","panic","listen"].includes(next) ? next : "neutral";
+      stage.className = `stage emo-${emotion}`;
+      if (emotion === "happy") curY = -24;
+    }
+
+    function triggerBlink(dbl = false) {
+      blinkPhase = "closing";
+      if (dbl) setTimeout(() => { blinkPhase = "closing"; }, 220);
+    }
+
+    function tick(now) {
+      if (now >= nextLook) {
+        if (emotion === "panic") {
+          targetX = (Math.random() - 0.5) * 52;
+          targetY = (Math.random() - 0.5) * 28;
+          nextLook = now + 110 + Math.random() * 110;
+        } else if (emotion === "listen") {
+          targetX = (Math.random() - 0.5) * 14;
+          targetY = -8;
+          nextLook = now + 700;
+        } else {
+          targetX = (Math.random() - 0.5) * 40;
+          targetY = (Math.random() - 0.5) * 18;
+          nextLook = now + 1400 + Math.random() * 2200;
+        }
+      }
+      const sp = emotion === "panic" ? 0.35 : 0.14;
+      curX += (targetX - curX) * sp;
+      curY += (targetY - curY) * sp;
+
+      if (blinkPhase === "idle" && now >= nextBlink) {
+        triggerBlink(Math.random() < 0.25);
+        nextBlink = now + (emotion === "panic" ? 1200 : 2500 + Math.random() * 2400);
+      }
+      if (blinkPhase === "closing") {
+        blinkAmt = Math.min(1, blinkAmt + 0.3);
+        if (blinkAmt >= 1) blinkPhase = "opening";
+      } else if (blinkPhase === "opening") {
+        blinkAmt = Math.max(0, blinkAmt - 0.22);
+        if (blinkAmt <= 0) blinkPhase = "idle";
+      }
+
+      const t = now * 0.001;
+      let sx = 1, sy = 1, by = 0;
+      if (isSpeaking) {
+        const w = Math.sin(t * 15);
+        sy = 0.84 + 0.24 * Math.abs(w);
+        sx = 1.07 - 0.07 * Math.abs(w);
+        by = -Math.abs(w) * 12;
+      } else if (emotion === "happy") {
+        by = -Math.abs(Math.sin(t * 6.5)) * 16;
+        sx = 1.05; sy = 0.92;
+      } else if (emotion === "listen") {
+        const p = 1 + 0.06 * Math.sin(t * 5);
+        sx = p; sy = p;
+      } else if (emotion === "panic") {
+        by = (Math.random() - 0.5) * 12;
+      }
+
+      const baseTop = emotion === "angry" ? 34 : emotion === "sad" ? 28 : 0;
+      const baseBot = emotion === "happy" ? 46 : 0;
+      stage.style.setProperty("--lx", `${curX.toFixed(1)}px`);
+      stage.style.setProperty("--ly", `${(curY + by).toFixed(1)}px`);
+      stage.style.setProperty("--sx", sx.toFixed(3));
+      stage.style.setProperty("--sy", sy.toFixed(3));
+      stage.style.setProperty("--lidTop", `${Math.max(baseTop, blinkAmt * 56).toFixed(1)}%`);
+      stage.style.setProperty("--lidBot", `${Math.max(baseBot, blinkAmt * 56).toFixed(1)}%`);
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+
+    // Touch controls: tap = talk, double-tap = API key, long-press = type
+    stage.addEventListener("pointerdown", () => {
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (!getKey()) { keyModal.classList.add("open"); return; }
+        textModal.classList.add("open");
+        setTimeout(() => promptInput.focus(), 80);
+      }, 650);
+    });
+    stage.addEventListener("pointerup", () => {
+      if (!pressTimer) return;
+      clearTimeout(pressTimer);
+      pressTimer = null;
+
+      const now = Date.now();
+      if (now - lastTap < 320) {
+        lastTap = 0;
+        keyInput.value = getKey();
+        keyModal.classList.add("open");
+        return;
+      }
+      lastTap = now;
+      handleTap();
+    });
+
+    function handleTap() {
+      if (speechSynthesis.speaking) {
+        speechSynthesis.cancel();
+        isSpeaking = false; isBusy = false;
+        setEmotion("neutral");
+        return;
+      }
+      if (!getKey()) { keyModal.classList.add("open"); return; }
+      triggerBlink(true);
+      listenOnce();
+    }
+
+    document.getElementById("saveKeyBtn").onclick = () => {
+      const k = keyInput.value.trim();
+      if (!k) return;
+      localStorage.setItem("gemini_api_key", k);
+      keyModal.classList.remove("open");
+      flashMsg("Key saved. Tap eyes to talk.");
+    };
+
+    document.getElementById("sendPromptBtn").onclick = () => {
+      const txt = promptInput.value.trim();
+      if (!txt) return;
+      promptInput.value = "";
+      textModal.classList.remove("open");
+      askGemini(txt);
+    };
+
+    function listenOnce() {
+      if (!SR) {
+        flashMsg("Mic unsupported here. Long-press to type.");
+        return;
+      }
+      if (isBusy) return;
+      isBusy = true;
+      setEmotion("listen");
+
+      try {
+        const rec = new SR();
+        rec.lang = "en-US";
+        rec.interimResults = false;
+        rec.onresult = (e) => askGemini(e.results[0][0].transcript.trim());
+        rec.onerror = (e) => {
+          isBusy = false;
+          setEmotion("neutral");
+          flashMsg(`Mic error: ${e.error}`);
+        };
+        rec.onend = () => {
+          if (emotion === "listen" && !isSpeaking) {
+            isBusy = false;
+            setEmotion("neutral");
+          }
+        };
+        rec.start();
+      } catch {
+        isBusy = false;
+        setEmotion("neutral");
+        flashMsg("Mic blocked. Open via https:// link.");
+      }
+    }
+
+    async function askGemini(promptText) {
+      const key = getKey();
+      if (!key) { isBusy = false; keyModal.classList.add("open"); return; }
+      isBusy = true;
+
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(key)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+              contents: [{ parts: [{ text: promptText }] }]
+            })
+          }
+        );
+        if (!res.ok) {
+          setEmotion("panic");
+          flashMsg(`API error ${res.status}`);
+          isBusy = false;
+          return;
+        }
+        const data = await res.json();
+        const raw = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "[panic] No response.").trim();
+        const match = raw.match(/^\[(neutral|happy|sad|angry|panic)\]\s*(.*)$/is);
+        setEmotion(match ? match[1].toLowerCase() : "neutral");
+        speak(match ? match[2].trim() : raw);
+      } catch {
+        setEmotion("panic");
+        flashMsg("Network error.");
+        isBusy = false;
+      }
+    }
+
+    function speak(text) {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.onstart = () => { isSpeaking = true; };
+      u.onend = u.onerror = () => { isSpeaking = false; isBusy = false; };
+      speechSynthesis.speak(u);
+    }
+
+    if (!getKey()) keyModal.classList.add("open");
+  </script>
+</body>
+</html>
