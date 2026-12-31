@@ -86,17 +86,25 @@
       padding: 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.2);
       background: #000; color: #fff; font-size: 15px;
     }
+    .row { display: flex; gap: 8px; }
     .box button {
+      flex: 1;
       padding: 12px; border-radius: 10px; border: none;
       background: #19e6ff; color: #001018; font-weight: 700; font-size: 15px;
+    }
+    .box button.sec {
+      flex: 0 0 auto;
+      background: rgba(255,255,255,0.12);
+      color: #dffaff;
     }
     .err {
       position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
       color: #ff9c9c; font-family: system-ui, sans-serif; font-size: 12px;
       opacity: 0; transition: opacity 0.25s; pointer-events: none;
-      text-align: center; max-width: 90vw;
+      text-align: center; max-width: 92vw; background: rgba(0,0,0,0.75);
+      padding: 6px 10px; border-radius: 8px;
     }
-    .err.show { opacity: 0.9; }
+    .err.show { opacity: 0.95; }
   </style>
 </head>
 <body>
@@ -111,8 +119,11 @@
   <div class="modal" id="keyModal">
     <div class="box">
       <div style="font-size:14px;font-weight:600;">Gemini API Key (saved on phone)</div>
-      <input id="keyInput" type="password" placeholder="Paste new API key..." />
-      <button id="saveKeyBtn">Save & Start</button>
+      <input id="keyInput" type="password" placeholder="Paste AIza... API key" autocomplete="off" />
+      <div class="row">
+        <button id="saveKeyBtn">Save & Start</button>
+        <button class="sec" id="closeKeyBtn" type="button">Close</button>
+      </div>
     </div>
   </div>
 
@@ -121,7 +132,10 @@
     <div class="box">
       <div style="font-size:14px;font-weight:600;">Ask Robo Eyes</div>
       <input id="promptInput" type="text" placeholder="Type anything..." />
-      <button id="sendPromptBtn">Send</button>
+      <div class="row">
+        <button id="sendPromptBtn">Send</button>
+        <button class="sec" id="closeTextBtn" type="button">Close</button>
+      </div>
     </div>
   </div>
 
@@ -144,14 +158,15 @@
     let blinkAmt = 0, blinkPhase = "idle";
     let nextBlink = performance.now() + 2000;
     let nextLook = performance.now() + 1200;
-    let pressTimer = null, lastTap = 0;
+    let pressTimer = null, tapTimer = null, toastTimer = null;
 
     const getKey = () => (localStorage.getItem("gemini_api_key") || "").trim();
 
     function flashMsg(msg) {
       errToast.textContent = msg;
       errToast.classList.add("show");
-      setTimeout(() => errToast.classList.remove("show"), 3200);
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => errToast.classList.remove("show"), 4500);
     }
 
     function setEmotion(next) {
@@ -230,29 +245,35 @@
     stage.addEventListener("pointerdown", () => {
       pressTimer = setTimeout(() => {
         pressTimer = null;
+        clearTimeout(tapTimer);
+        tapTimer = null;
         if (!getKey()) { keyModal.classList.add("open"); return; }
         textModal.classList.add("open");
         setTimeout(() => promptInput.focus(), 80);
       }, 650);
     });
+
     stage.addEventListener("pointerup", () => {
       if (!pressTimer) return;
       clearTimeout(pressTimer);
       pressTimer = null;
 
-      const now = Date.now();
-      if (now - lastTap < 320) {
-        lastTap = 0;
+      if (tapTimer) {
+        clearTimeout(tapTimer);
+        tapTimer = null;
         keyInput.value = getKey();
         keyModal.classList.add("open");
         return;
       }
-      lastTap = now;
-      handleTap();
+
+      tapTimer = setTimeout(() => {
+        tapTimer = null;
+        handleTap();
+      }, 280);
     });
 
     function handleTap() {
-      if (speechSynthesis.speaking) {
+      if (window.speechSynthesis && speechSynthesis.speaking) {
         speechSynthesis.cancel();
         isSpeaking = false; isBusy = false;
         setEmotion("neutral");
@@ -268,8 +289,10 @@
       if (!k) return;
       localStorage.setItem("gemini_api_key", k);
       keyModal.classList.remove("open");
-      flashMsg("Key saved. Tap eyes to talk.");
+      flashMsg("Key saved. Long-press to type or tap to talk.");
     };
+    document.getElementById("closeKeyBtn").onclick = () => keyModal.classList.remove("open");
+    keyModal.addEventListener("click", (e) => { if (e.target === keyModal) keyModal.classList.remove("open"); });
 
     document.getElementById("sendPromptBtn").onclick = () => {
       const txt = promptInput.value.trim();
@@ -278,6 +301,8 @@
       textModal.classList.remove("open");
       askGemini(txt);
     };
+    document.getElementById("closeTextBtn").onclick = () => textModal.classList.remove("open");
+    textModal.addEventListener("click", (e) => { if (e.target === textModal) textModal.classList.remove("open"); });
 
     function listenOnce() {
       if (!SR) {
@@ -292,14 +317,23 @@
         const rec = new SR();
         rec.lang = "en-US";
         rec.interimResults = false;
-        rec.onresult = (e) => askGemini(e.results[0][0].transcript.trim());
+        rec.onresult = (e) => {
+          const transcript = (e.results?.[0]?.[0]?.transcript || "").trim();
+          if (!transcript) {
+            isBusy = false;
+            setEmotion("neutral");
+            flashMsg("Heard nothing. Try again or long-press.");
+            return;
+          }
+          askGemini(transcript);
+        };
         rec.onerror = (e) => {
           isBusy = false;
           setEmotion("neutral");
           flashMsg(`Mic error: ${e.error}`);
         };
         rec.onend = () => {
-          if (emotion === "listen" && !isSpeaking) {
+          if (emotion === "listen" && !isSpeaking && isBusy) {
             isBusy = false;
             setEmotion("neutral");
           }
@@ -308,14 +342,20 @@
       } catch {
         isBusy = false;
         setEmotion("neutral");
-        flashMsg("Mic blocked. Open via https:// link.");
+        flashMsg("Mic blocked. Open via https:// or long-press.");
       }
     }
 
     async function askGemini(promptText) {
       const key = getKey();
       if (!key) { isBusy = false; keyModal.classList.add("open"); return; }
+
       isBusy = true;
+      setEmotion("listen");
+      flashMsg("Thinking...");
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
       try {
         const res = await fetch(
@@ -323,36 +363,74 @@
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify({
               system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
               contents: [{ parts: [{ text: promptText }] }]
             })
           }
         );
+
+        let data = null;
+        try { data = await res.json(); } catch {}
+
         if (!res.ok) {
+          const apiMsg = data?.error?.message || `HTTP ${res.status}`;
+          console.error("Gemini error:", data);
           setEmotion("panic");
-          flashMsg(`API error ${res.status}`);
+          flashMsg(`API ${res.status}: ${apiMsg}`);
           isBusy = false;
           return;
         }
-        const data = await res.json();
-        const raw = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "[panic] No response.").trim();
+
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const raw = parts.map(p => p.text || "").join(" ").trim();
+        if (!raw) {
+          setEmotion("panic");
+          flashMsg("Empty reply from model (safety/block).");
+          isBusy = false;
+          return;
+        }
+
         const match = raw.match(/^\[(neutral|happy|sad|angry|panic)\]\s*(.*)$/is);
-        setEmotion(match ? match[1].toLowerCase() : "neutral");
-        speak(match ? match[2].trim() : raw);
-      } catch {
+        const emo = match ? match[1].toLowerCase() : "neutral";
+        const reply = (match ? match[2] : raw).trim() || "Okay.";
+
+        setEmotion(emo);
+        flashMsg(reply);
+        speak(reply);
+      } catch (err) {
+        console.error("Fetch failed:", err);
         setEmotion("panic");
-        flashMsg("Network error.");
+        flashMsg(err?.name === "AbortError" ? "Request timed out." : "Network error.");
         isBusy = false;
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
 
     function speak(text) {
-      speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.onstart = () => { isSpeaking = true; };
-      u.onend = u.onerror = () => { isSpeaking = false; isBusy = false; };
-      speechSynthesis.speak(u);
+      if (!("speechSynthesis" in window)) {
+        isBusy = false;
+        return;
+      }
+      try {
+        speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        let started = false;
+        u.onstart = () => { started = true; isSpeaking = true; };
+        u.onend = u.onerror = () => { isSpeaking = false; isBusy = false; };
+        speechSynthesis.speak(u);
+        setTimeout(() => {
+          if (!started && isBusy) {
+            isSpeaking = false;
+            isBusy = false;
+          }
+        }, 1200);
+      } catch {
+        isSpeaking = false;
+        isBusy = false;
+      }
     }
 
     if (!getKey()) keyModal.classList.add("open");
