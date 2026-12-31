@@ -82,7 +82,7 @@
       display: flex; flex-direction: column; gap: 10px; color: #dffaff;
       font-family: system-ui, sans-serif;
     }
-    .box input {
+    .box input, .box select {
       padding: 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.2);
       background: #000; color: #fff; font-size: 15px;
     }
@@ -115,13 +115,16 @@
 
   <div class="err" id="errToast"></div>
 
-  <!-- Hidden API Key Setup -->
+  <!-- Hidden API Key + Model Setup -->
   <div class="modal" id="keyModal">
     <div class="box">
       <div style="font-size:14px;font-weight:600;">Gemini API Key (saved on phone)</div>
       <input id="keyInput" type="password" placeholder="Paste AIza... API key" autocomplete="off" />
+      <select id="modelSelect" aria-label="Gemini Model">
+        <option value="">Auto-detect model on save</option>
+      </select>
       <div class="row">
-        <button id="saveKeyBtn">Save & Start</button>
+        <button id="saveKeyBtn" type="button">Save & Start</button>
         <button class="sec" id="closeKeyBtn" type="button">Close</button>
       </div>
     </div>
@@ -133,14 +136,13 @@
       <div style="font-size:14px;font-weight:600;">Ask Robo Eyes</div>
       <input id="promptInput" type="text" placeholder="Type anything..." />
       <div class="row">
-        <button id="sendPromptBtn">Send</button>
+        <button id="sendPromptBtn" type="button">Send</button>
         <button class="sec" id="closeTextBtn" type="button">Close</button>
       </div>
     </div>
   </div>
 
   <script>
-    const MODEL = "gemini-2.5-flash";
     const SYSTEM_PROMPT =
       "Reply like a brief spoken AI companion (1-2 short sentences). " +
       "ALWAYS start with exactly one tag: [neutral], [happy], [sad], [angry], or [panic].";
@@ -149,6 +151,7 @@
     const errToast = document.getElementById("errToast");
     const keyModal = document.getElementById("keyModal");
     const keyInput = document.getElementById("keyInput");
+    const modelSelect = document.getElementById("modelSelect");
     const textModal = document.getElementById("textModal");
     const promptInput = document.getElementById("promptInput");
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -161,6 +164,7 @@
     let pressTimer = null, tapTimer = null, toastTimer = null;
 
     const getKey = () => (localStorage.getItem("gemini_api_key") || "").trim();
+    const getSavedModel = () => (localStorage.getItem("gemini_model") || "").trim();
 
     function flashMsg(msg) {
       errToast.textContent = msg;
@@ -241,6 +245,40 @@
     }
     requestAnimationFrame(tick);
 
+    async function resolveModel(key, preferredId = "") {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error?.message || `Models HTTP ${res.status}`);
+      }
+
+      const ids = (data?.models || [])
+        .filter(m => (m.supportedGenerationMethods || []).includes("generateContent"))
+        .map(m => String(m.name || "").replace(/^models\//, ""))
+        .filter(Boolean);
+
+      if (!ids.length) throw new Error("No generateContent models available for this key.");
+
+      modelSelect.innerHTML = "";
+      for (const id of ids) {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = id;
+        modelSelect.appendChild(opt);
+      }
+
+      const chosen =
+        (preferredId && ids.includes(preferredId) && preferredId) ||
+        ids.find(id => id.includes("flash")) ||
+        ids[0];
+
+      modelSelect.value = chosen;
+      localStorage.setItem("gemini_model", chosen);
+      return chosen;
+    }
+
     // Touch controls: tap = talk, double-tap = API key, long-press = type
     stage.addEventListener("pointerdown", () => {
       pressTimer = setTimeout(() => {
@@ -263,6 +301,7 @@
         tapTimer = null;
         keyInput.value = getKey();
         keyModal.classList.add("open");
+        if (getKey()) resolveModel(getKey(), getSavedModel()).catch(() => {});
         return;
       }
 
@@ -284,12 +323,19 @@
       listenOnce();
     }
 
-    document.getElementById("saveKeyBtn").onclick = () => {
+    document.getElementById("saveKeyBtn").onclick = async () => {
       const k = keyInput.value.trim();
       if (!k) return;
       localStorage.setItem("gemini_api_key", k);
-      keyModal.classList.remove("open");
-      flashMsg("Key saved. Long-press to type or tap to talk.");
+      const manual = modelSelect.value.trim();
+      flashMsg("Detecting available Gemini model...");
+      try {
+        const chosen = await resolveModel(k, manual || getSavedModel());
+        keyModal.classList.remove("open");
+        flashMsg(`Ready (${chosen}). Tap to talk or long-press to type.`);
+      } catch (err) {
+        flashMsg(err?.message || "Could not list models.");
+      }
     };
     document.getElementById("closeKeyBtn").onclick = () => keyModal.classList.remove("open");
     keyModal.addEventListener("click", (e) => { if (e.target === keyModal) keyModal.classList.remove("open"); });
@@ -358,8 +404,13 @@
       const timeoutId = setTimeout(() => controller.abort(), 15000);
 
       try {
+        let model = (modelSelect.value || getSavedModel()).trim();
+        if (!model) {
+          model = await resolveModel(key);
+        }
+
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(key)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -402,7 +453,7 @@
       } catch (err) {
         console.error("Fetch failed:", err);
         setEmotion("panic");
-        flashMsg(err?.name === "AbortError" ? "Request timed out." : "Network error.");
+        flashMsg(err?.name === "AbortError" ? "Request timed out." : (err?.message || "Network error."));
         isBusy = false;
       } finally {
         clearTimeout(timeoutId);
@@ -433,7 +484,12 @@
       }
     }
 
-    if (!getKey()) keyModal.classList.add("open");
+    if (!getKey()) {
+      keyModal.classList.add("open");
+    } else {
+      keyInput.value = getKey();
+      resolveModel(getKey(), getSavedModel()).catch(() => {});
+    }
   </script>
 </body>
 </html>
